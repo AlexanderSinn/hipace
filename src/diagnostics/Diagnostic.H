@@ -41,6 +41,7 @@ struct DiagnosticData
      * Default is 0, meaning no output */
     utils::DiagPeriod m_output_period = "0";
     bool m_has_output = false; /**< if there is output to write */
+    bool m_can_have_output = true; /**< if there can ever be output to write */
     int m_level = 0; /**< MR level */
     amrex::IntVect m_remove_axis {0, 0, 0}; /**< which axis should be removed */
     amrex::Vector<std::string> m_axis_labels {}; /**< axis labels in C order */

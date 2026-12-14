@@ -303,6 +303,7 @@ Diagnostic::Initialize (int nlev, bool use_laser, bool use_helmholtz,
         }
         // <diag_name>.output_period
         queryWithParser(pp, "output_period", fd.m_output_period.m_func_str);
+        fd.m_can_have_output = fd.m_output_period.isNonZero();
         fd.m_output_period.compile();
 
         // parameters for all particle based diagnostics
@@ -680,55 +681,58 @@ Diagnostic::InitDiagnosticsStep (amrex::Vector<amrex::Geometry>& field_geom,
             "Intersection: " + amrex::ToString(domain)
         );
 
-        fd.m_realspace_geom = amrex::Geometry(domain, &diag_domain, geom.Coord());
+        if (fd.m_can_have_output) {
 
-        switch (fd.m_base_diag_type) {
-            case DiagnosticData::diag_type::field:
-            case DiagnosticData::diag_type::helmholtz:
-                // real data
-                fd.m_geom_io = fd.m_realspace_geom;
-                if (fd.m_has_output) {
-                    fd.m_F_real.resize(domain, fd.m_nfields, amrex::The_Pinned_Arena());
-                    fd.m_F_real.setVal<amrex::RunOn::Host>(0);
+            fd.m_realspace_geom = amrex::Geometry(domain, &diag_domain, geom.Coord());
+
+            switch (fd.m_base_diag_type) {
+                case DiagnosticData::diag_type::field:
+                case DiagnosticData::diag_type::helmholtz:
+                    // real data
+                    fd.m_geom_io = fd.m_realspace_geom;
+                    if (fd.m_has_output) {
+                        fd.m_F_real.resize(domain, fd.m_nfields, amrex::The_Pinned_Arena());
+                        fd.m_F_real.setVal<amrex::RunOn::Host>(0);
+                    }
+                    break;
+                case DiagnosticData::diag_type::laser:
+                    // complex data
+                    fd.m_geom_io = fd.m_realspace_geom;
+                    if (fd.m_has_output) {
+                        fd.m_F_complex.resize(domain, fd.m_nfields, amrex::The_Pinned_Arena());
+                        fd.m_F_complex.setVal<amrex::RunOn::Host>({0,0});
+                    }
+                    break;
+                case DiagnosticData::diag_type::histogram: {
+                    // real data with one slice used as cache on the GPU
+                    amrex::Box hist_domain = domain;
+                    amrex::RealBox hist_bounds = diag_domain;
+                    hist_domain.setRange(0, 0, fd.m_hist_num_bins[0]);
+                    hist_bounds.setLo(0, fd.m_hist_bins_lo[0]);
+                    hist_bounds.setHi(0, fd.m_hist_bins_hi[0]);
+                    if (fd.m_hist_num_dims == 1) {
+                        hist_domain.setRange(1, 0, 1);
+                        hist_bounds.setLo(1, amrex::Real(0));
+                        hist_bounds.setHi(1, amrex::Real(1));
+                    } else {
+                        hist_domain.setRange(1, 0, fd.m_hist_num_bins[1]);
+                        hist_bounds.setLo(1, fd.m_hist_bins_lo[1]);
+                        hist_bounds.setHi(1, fd.m_hist_bins_hi[1]);
+                    }
+
+                    fd.m_geom_io = amrex::Geometry(hist_domain, &hist_bounds, geom.Coord());
+                    if (fd.m_has_output) {
+                        fd.m_F_real.resize(hist_domain, fd.m_nfields, amrex::The_Pinned_Arena());
+                        fd.m_F_real.setVal<amrex::RunOn::Host>(0);
+                        hist_domain.setRange(2, 0, 1);
+                        fd.m_hist_gpu_fab.resize(hist_domain, 1, amrex::The_Arena());
+                        fd.m_hist_gpu_fab.setVal<amrex::RunOn::Device>(0);
+                    }
                 }
                 break;
-            case DiagnosticData::diag_type::laser:
-                // complex data
-                fd.m_geom_io = fd.m_realspace_geom;
-                if (fd.m_has_output) {
-                    fd.m_F_complex.resize(domain, fd.m_nfields, amrex::The_Pinned_Arena());
-                    fd.m_F_complex.setVal<amrex::RunOn::Host>({0,0});
-                }
-                break;
-            case DiagnosticData::diag_type::histogram: {
-                // real data with one slice used as cache on the GPU
-                amrex::Box hist_domain = domain;
-                amrex::RealBox hist_bounds = diag_domain;
-                hist_domain.setRange(0, 0, fd.m_hist_num_bins[0]);
-                hist_bounds.setLo(0, fd.m_hist_bins_lo[0]);
-                hist_bounds.setHi(0, fd.m_hist_bins_hi[0]);
-                if (fd.m_hist_num_dims == 1) {
-                    hist_domain.setRange(1, 0, 1);
-                    hist_bounds.setLo(1, amrex::Real(0));
-                    hist_bounds.setHi(1, amrex::Real(1));
-                } else {
-                    hist_domain.setRange(1, 0, fd.m_hist_num_bins[1]);
-                    hist_bounds.setLo(1, fd.m_hist_bins_lo[1]);
-                    hist_bounds.setHi(1, fd.m_hist_bins_hi[1]);
-                }
-
-                fd.m_geom_io = amrex::Geometry(hist_domain, &hist_bounds, geom.Coord());
-                if (fd.m_has_output) {
-                    fd.m_F_real.resize(hist_domain, fd.m_nfields, amrex::The_Pinned_Arena());
-                    fd.m_F_real.setVal<amrex::RunOn::Host>(0);
-                    hist_domain.setRange(2, 0, 1);
-                    fd.m_hist_gpu_fab.resize(hist_domain, 1, amrex::The_Arena());
-                    fd.m_hist_gpu_fab.setVal<amrex::RunOn::Device>(0);
-                }
+                default:
+                    break;
             }
-            break;
-            default:
-                break;
         }
     }
 
@@ -743,79 +747,82 @@ Diagnostic::InitDiagnosticsStep (amrex::Vector<amrex::Geometry>& field_geom,
             continue;
         }
 
-        const std::size_t num_species = fd.m_species_names.size();
+        if (fd.m_can_have_output) {
 
-        fd.m_species_data.resize(num_species);
-        fd.m_idcpu_name.resize(num_species);
-        fd.m_real_names.resize(num_species);
-        fd.m_int_names.resize(num_species);
+            const std::size_t num_species = fd.m_species_names.size();
 
-        uint64_t np_total = 0;
+            fd.m_species_data.resize(num_species);
+            fd.m_idcpu_name.resize(num_species);
+            fd.m_real_names.resize(num_species);
+            fd.m_int_names.resize(num_species);
 
-        for (std::size_t i = 0; i < num_species; ++i) {
-            const std::string& species_name = fd.m_species_names[i];
-            if (plasmas.HasPlasma(species_name)) {
-                auto& plasma = plasmas.GetPlasma(species_name);
-                np_total = plasma.TotalNumberOfParticles(false, true);
+            uint64_t np_total = 0;
 
-                fd.m_idcpu_name[i] = "id";
+            for (std::size_t i = 0; i < num_species; ++i) {
+                const std::string& species_name = fd.m_species_names[i];
+                if (plasmas.HasPlasma(species_name)) {
+                    auto& plasma = plasmas.GetPlasma(species_name);
+                    np_total = plasma.TotalNumberOfParticles(false, true);
 
-                if (fd.m_base_diag_type == DiagnosticData::diag_type::particle_boundary) {
+                    fd.m_idcpu_name[i] = "id";
+
+                    if (fd.m_base_diag_type == DiagnosticData::diag_type::particle_boundary) {
+                        fd.m_real_names[i] = {
+                            "position/x", "position/y", "position/z",
+                            "weighting",
+                            "momentum/x", "momentum/y", "momentum/z"
+                        };
+                        fd.m_int_names[i] = {};
+                    } else if (fd.m_base_diag_type == DiagnosticData::diag_type::plasma_slice) {
+                        fd.m_real_names[i] = plasma.GetRealSoANames();
+                        fd.m_int_names[i] = plasma.GetIntSoANames();
+                    }
+                } else {
+                    auto& beam = beams.getBeam(species_name);
+                    np_total = beam.getTotalNumParticles();
+                    int output_ratio = fd.m_output_ratio;
+                    if (output_ratio == 1) {
+                        output_ratio = beam.m_output_ratio;
+                    }
+                    if (output_ratio > 1) {
+                        np_total = (np_total + output_ratio - 1) / output_ratio;
+                    }
+
+                    if (beam.m_output_ids[0] > -1) {
+                        np_total = beam.m_output_ids[1] - beam.m_output_ids[0] + 1;
+                    }
+
+                    fd.m_idcpu_name[i] = "id";
                     fd.m_real_names[i] = {
                         "position/x", "position/y", "position/z",
                         "weighting",
                         "momentum/x", "momentum/y", "momentum/z"
                     };
+                    if (beam.m_do_spin_tracking &&
+                        fd.m_base_diag_type == DiagnosticData::diag_type::beam)
+                    {
+                        fd.m_real_names[i].push_back("spin/x");
+                        fd.m_real_names[i].push_back("spin/y");
+                        fd.m_real_names[i].push_back("spin/z");
+                    }
                     fd.m_int_names[i] = {};
-                } else if (fd.m_base_diag_type == DiagnosticData::diag_type::plasma_slice) {
-                    fd.m_real_names[i] = plasma.GetRealSoANames();
-                    fd.m_int_names[i] = plasma.GetIntSoANames();
-                }
-            } else {
-                auto& beam = beams.getBeam(species_name);
-                np_total = beam.getTotalNumParticles();
-                int output_ratio = fd.m_output_ratio;
-                if (output_ratio == 1) {
-                    output_ratio = beam.m_output_ratio;
-                }
-                if (output_ratio > 1) {
-                    np_total = (np_total + output_ratio - 1) / output_ratio;
                 }
 
-                if (beam.m_output_ids[0] > -1) {
-                    np_total = beam.m_output_ids[1] - beam.m_output_ids[0] + 1;
-                }
+                fd.m_species_data[i].define(
+                    fd.m_real_names[i].size(),
+                    fd.m_int_names[i].size(),
+                    &fd.m_real_names[i],
+                    &fd.m_int_names[i],
+                    amrex::The_Pinned_Arena()
+                );
 
-                fd.m_idcpu_name[i] = "id";
-                fd.m_real_names[i] = {
-                    "position/x", "position/y", "position/z",
-                    "weighting",
-                    "momentum/x", "momentum/y", "momentum/z"
-                };
-                if (beam.m_do_spin_tracking &&
+                fd.m_species_data[i].resize(0);
+
+                if (fd.m_has_output &&
                     fd.m_base_diag_type == DiagnosticData::diag_type::beam)
                 {
-                    fd.m_real_names[i].push_back("spin/x");
-                    fd.m_real_names[i].push_back("spin/y");
-                    fd.m_real_names[i].push_back("spin/z");
+                    fd.m_species_data[i].reserve(np_total, amrex::GrowthStrategy::Exact);
                 }
-                fd.m_int_names[i] = {};
-            }
-
-            fd.m_species_data[i].define(
-                fd.m_real_names[i].size(),
-                fd.m_int_names[i].size(),
-                &fd.m_real_names[i],
-                &fd.m_int_names[i],
-                amrex::The_Pinned_Arena()
-            );
-
-            fd.m_species_data[i].resize(0);
-
-            if (fd.m_has_output &&
-                fd.m_base_diag_type == DiagnosticData::diag_type::beam)
-            {
-                fd.m_species_data[i].reserve(np_total, amrex::GrowthStrategy::Exact);
             }
         }
     }

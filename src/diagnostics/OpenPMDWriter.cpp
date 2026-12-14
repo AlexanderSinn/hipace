@@ -142,18 +142,20 @@ OpenPMDWriter::WriteDiagnostics (
         iteration.setTime(physical_time);
 
         for (auto& fd : diag_data) {
-            switch (fd.m_base_diag_type) {
-                case DiagnosticData::diag_type::field:
-                case DiagnosticData::diag_type::laser:
-                case DiagnosticData::diag_type::helmholtz:
-                case DiagnosticData::diag_type::histogram:
-                    WriteFieldData(fd, multi_laser, iteration, fd.m_has_output);
-                    break;
-                case DiagnosticData::diag_type::beam:
-                case DiagnosticData::diag_type::plasma_slice:
-                case DiagnosticData::diag_type::particle_boundary:
-                    WriteParticleData(fd, iteration, beams, plasmas, geom, fd.m_has_output);
-                    break;
+            if (fd.m_can_have_output) {
+                switch (fd.m_base_diag_type) {
+                    case DiagnosticData::diag_type::field:
+                    case DiagnosticData::diag_type::laser:
+                    case DiagnosticData::diag_type::helmholtz:
+                    case DiagnosticData::diag_type::histogram:
+                        WriteFieldData(fd, multi_laser, iteration, fd.m_has_output);
+                        break;
+                    case DiagnosticData::diag_type::beam:
+                    case DiagnosticData::diag_type::plasma_slice:
+                    case DiagnosticData::diag_type::particle_boundary:
+                        WriteParticleData(fd, iteration, beams, plasmas, geom, fd.m_has_output);
+                        break;
+                }
             }
         }
     }
