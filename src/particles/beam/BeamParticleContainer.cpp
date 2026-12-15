@@ -140,6 +140,7 @@ BeamParticleContainer::ReadParameters ()
     amrex::Array<int, 2> idx_array
         {Hipace::m_depos_order_xy % 2, Hipace::m_depos_order_xy % 2};
     queryWithParserAlt(pp, "reorder_idx_type", idx_array, pp_alt);
+    queryWithParserAlt(pp, "delete_time", m_delete_time, pp_alt);
     bool output_ratio_specified  = queryWithParserAlt(pp, "output_ratio", m_output_ratio, pp_alt);
     if (output_ratio_specified) {
         amrex::Print() << "WARNING: '<beam name> or beams.output_ratio' is deprecated! "
@@ -588,6 +589,10 @@ BeamParticleContainer::resize (int which_slice, int num_particles, int num_slipp
 
 void
 BeamParticleContainer::ReorderParticles (int beam_slice, int step, amrex::Geometry& slice_geom) {
+    if (Hipace::m_physical_time > m_delete_time) {
+        resize(beam_slice, 0, 0);
+    }
+
     if (m_reorder_period > 0 && step % m_reorder_period == 0) {
         HIPACE_PROFILE("BeamParticleContainer::ReorderParticles()");
 

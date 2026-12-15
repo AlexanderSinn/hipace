@@ -271,6 +271,8 @@ private:
     int m_reorder_period = 0;
     /** 2D reordering index type. 0: cell, 1: node, 2: both */
     amrex::IntVect m_reorder_idx_type = {0, 0, 0};
+    /** Delete all beam particles after this time */
+    amrex::Real m_delete_time = std::numeric_limits<amrex::Real>::max();
 
     // fixed_ppc:
 
