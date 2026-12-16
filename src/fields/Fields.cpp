@@ -411,35 +411,6 @@ struct interpolated_field_xy {
     }
 };
 
-/** \brief inner version of guarded_field_xy */
-struct guarded_field_xy_inner {
-    // captured variables for GPU
-    Array3<amrex::Real const> array;
-    int lox;
-    int hix;
-    int loy;
-    int hiy;
-
-    AMREX_GPU_DEVICE amrex::Real operator() (int i, int j, int n) const noexcept {
-        if (lox <= i && i <= hix && loy <= j && j <= hiy) {
-            return array(i,j,n);
-        } else return 0._rt;
-    }
-};
-
-/** \brief if indices are outside of the fields box zero is returned */
-struct guarded_field_xy {
-    // use brace initialization as constructor
-    amrex::MultiFab& mfab; // field to be guarded (zero extended)
-
-    // use .array(mfi) like with amrex::MultiFab
-    guarded_field_xy_inner array (amrex::MFIter& mfi) const {
-        const amrex::Box bx = mfab[mfi].box();
-        return guarded_field_xy_inner{mfab.const_array(mfi), bx.smallEnd(Direction::x),
-            bx.bigEnd(Direction::x), bx.smallEnd(Direction::y), bx.bigEnd(Direction::y)};
-    }
-};
-
 /** \brief Calculates dst = factor_a*src_a + factor_b*src_b. src_a and src_b can be derivatives
  *
  * \param[in] dst destination
@@ -493,19 +464,115 @@ Multiply (amrex::MultiFab dst, const amrex::Real factor, const FV& src)
     }
 }
 
+template<class T, class F>
+void
+InterpolateDiagnostics (DiagnosticData& fd, const amrex::Box& diag_box,
+    const amrex::Box& data_box,
+    const amrex::Geometry& data_geom,
+    const amrex::Real* rel_z_data,
+    const amrex::Array4<T>& diag_array,
+    F diag_func)
+{
+    constexpr int interp_order_xy = 1;
+
+    const amrex::Real poff_diag_x = GetPosOffset(0, fd.m_geom_io, fd.m_geom_io.Domain());
+    const amrex::Real poff_diag_y = GetPosOffset(1, fd.m_geom_io, fd.m_geom_io.Domain());
+    const amrex::Real diag_dx = fd.m_geom_io.CellSize(0);
+    const amrex::Real diag_dy = fd.m_geom_io.CellSize(1);
+
+    const amrex::Real poff_data_x = GetPosOffset(0, data_geom, data_geom.Domain());
+    const amrex::Real poff_data_y = GetPosOffset(1, data_geom, data_geom.Domain());
+    const amrex::Real data_dx = data_geom.CellSize(0);
+    const amrex::Real data_dy = data_geom.CellSize(1);
+    const amrex::Real data_dx_inv = data_geom.InvCellSize(0);
+    const amrex::Real data_dy_inv = data_geom.InvCellSize(1);
+
+    const int ilo = data_box.smallEnd(0);
+    const int ihi = data_box.bigEnd(0);
+    const int jlo = data_box.smallEnd(1);
+    const int jhi = data_box.bigEnd(1);
+
+    const int k_min = diag_box.smallEnd(2);
+
+    if (fd.m_integrate_along_x) {
+        const int integ_ilo = fd.m_integrate_lo;
+        const int integ_ihi = fd.m_integrate_hi;
+
+        amrex::ParallelFor(diag_box, fd.m_nfields,
+            [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept
+            {
+                const amrex::Real y = j * diag_dy + poff_diag_y;
+                const amrex::Real ymid = (y - poff_data_y)*data_dy_inv;
+
+                T field_value = 0._rt;
+                for (int iy=0; iy<=interp_order_xy; iy++){
+                    for (int ii=integ_ilo; ii<=integ_ihi; ii++){
+                        auto [shape_y, jj] = shape_factor<interp_order_xy>(ymid, iy);
+                        if (ilo <= ii && ii <= ihi && jlo <= jj && jj <= jhi) {
+                            field_value += shape_y * diag_func(ii, jj, n);
+                        }
+                    }
+                }
+
+                diag_array(i, j, k, n) += field_value * rel_z_data[k-k_min] * data_dx;
+            });
+    } else if (fd.m_integrate_along_y) {
+        const int integ_jlo = fd.m_integrate_lo;
+        const int integ_jhi = fd.m_integrate_hi;
+
+        amrex::ParallelFor(diag_box, fd.m_nfields,
+            [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept
+            {
+                const amrex::Real x = i * diag_dx + poff_diag_x;
+                const amrex::Real xmid = (x - poff_data_x)*data_dx_inv;
+
+                T field_value = 0._rt;
+                for (int jj=integ_jlo; jj<=integ_jhi; jj++){
+                    for (int ix=0; ix<=interp_order_xy; ix++){
+                        auto [shape_x, ii] = shape_factor<interp_order_xy>(xmid, ix);
+                        if (ilo <= ii && ii <= ihi && jlo <= jj && jj <= jhi) {
+                            field_value += shape_x * diag_func(ii, jj, n);
+                        }
+                    }
+                }
+
+                diag_array(i, j, k, n) += field_value * rel_z_data[k-k_min] * data_dx;
+            });
+    } else {
+        amrex::ParallelFor(diag_box, fd.m_nfields,
+            [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept
+            {
+                const amrex::Real x = i * diag_dx + poff_diag_x;
+                const amrex::Real y = j * diag_dy + poff_diag_y;
+                const amrex::Real xmid = (x - poff_data_x)*data_dx_inv;
+                const amrex::Real ymid = (y - poff_data_y)*data_dy_inv;
+
+                T field_value = 0._rt;
+                for (int iy=0; iy<=interp_order_xy; iy++){
+                    for (int ix=0; ix<=interp_order_xy; ix++){
+                        auto [shape_y, jj] = shape_factor<interp_order_xy>(ymid, iy);
+                        auto [shape_x, ii] = shape_factor<interp_order_xy>(xmid, ix);
+                        if (ilo <= ii && ii <= ihi && jlo <= jj && jj <= jhi) {
+                            field_value += shape_x * shape_y * diag_func(ii, jj, n);
+                        }
+                    }
+                }
+
+                diag_array(i, j, k, n) += field_value * rel_z_data[k-k_min];
+            });
+    }
+}
+
 void
 Fields::Copy (const int current_N_level, const int i_slice, DiagnosticData& fd,
               const amrex::Vector<amrex::Geometry>& field_geom, MultiLaser& multi_laser,
               Helmholtz& helmholtz)
 {
     HIPACE_PROFILE("Fields::Copy()");
-    constexpr int depos_order_xy = 1;
     constexpr int depos_order_z = 1;
     constexpr int depos_order_offset = depos_order_z / 2 + 1;
 
     const amrex::Real poff_calc_z = GetPosOffset(2, field_geom[0], field_geom[0].Domain());
-    const amrex::Real poff_diag_x = GetPosOffset(0, fd.m_geom_io, fd.m_geom_io.Domain());
-    const amrex::Real poff_diag_y = GetPosOffset(1, fd.m_geom_io, fd.m_geom_io.Domain());
     const amrex::Real poff_diag_z = GetPosOffset(2, fd.m_geom_io, fd.m_geom_io.Domain());
 
     // Interpolation in z Direction, done as if looped over diag_fab not i_slice
@@ -561,86 +628,69 @@ Fields::Copy (const int current_N_level, const int i_slice, DiagnosticData& fd,
     if (diag_box.isEmpty()) return;
     const int field_lev = fd.m_base_diag_type == DiagnosticData::diag_type::field ? fd.m_level : 0;
 
-    auto& slice_mf = m_slices[field_lev];
-    auto slice_func = interpolated_field_xy<depos_order_xy,
-        guarded_field_xy>{{slice_mf}, field_geom[field_lev]};
-    auto& laser_mf = multi_laser.getSlices();
-    auto laser_func = interpolated_field_xy<depos_order_xy,
-        guarded_field_xy>{{laser_mf}, multi_laser.GetLaserGeom()};
-    auto& helmholtz_mf = helmholtz.getSlices();
-    auto helmholtz_func = interpolated_field_xy<depos_order_xy,
-        guarded_field_xy>{{helmholtz_mf}, helmholtz.GetHelmholtzGeom()};
-
     m_rel_z_vec.copyToDeviceAsync();
 
     // Finally actual kernel: Interpolation in x, y, z of zero-extended fields
-    for (amrex::MFIter mfi(slice_mf, DfltMfi); mfi.isValid(); ++mfi) {
+    for (amrex::MFIter mfi(m_slices[field_lev], DfltMfi); mfi.isValid(); ++mfi) {
         const int *diag_comps = fd.m_comps_output_idx.data();
         const amrex::Real *rel_z_data = m_rel_z_vec.data();
-        const amrex::Real dx = fd.m_geom_io.CellSize(0);
-        const amrex::Real dy = fd.m_geom_io.CellSize(1);
 
         if (fd.m_base_diag_type == DiagnosticData::diag_type::field &&
             current_N_level > fd.m_level) {
-            auto slice_array = slice_func.array(mfi);
-            amrex::Array4<amrex::Real> diag_array = fd.m_F_real.array();
+            const Array3<const amrex::Real> slice_array = m_slices[field_lev].const_array(mfi);
             const int comp_ExmBy = Comps[WhichSlice::This]["ExmBy"];
             const int comp_EypBx = Comps[WhichSlice::This]["EypBx"];
             const int comp_Bx = Comps[WhichSlice::This]["Bx"];
             const int comp_By = Comps[WhichSlice::This]["By"];
             const amrex::Real clight = get_phys_const().c;
-            amrex::ParallelFor(diag_box, fd.m_nfields,
-                [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept
-                {
-                    const amrex::Real x = i * dx + poff_diag_x;
-                    const amrex::Real y = j * dy + poff_diag_y;
+            InterpolateDiagnostics(
+                fd, diag_box, m_slices[field_lev][mfi].box(),
+                field_geom[field_lev], rel_z_data, fd.m_F_real.array(),
+                [=] AMREX_GPU_DEVICE (int i, int j, int n) {
                     const int m = n[diag_comps];
                     if (m == -1) { // Ex
-                        diag_array(i,j,k,n) += rel_z_data[k-k_min] * (
-                            slice_array(x,y,comp_ExmBy) + clight * slice_array(x,y,comp_By));
+                        return slice_array(i, j, comp_ExmBy) + clight * slice_array(i, j, comp_By);
                     } else if (m == -2) { // Ey
-                        diag_array(i,j,k,n) += rel_z_data[k-k_min] * (
-                            slice_array(x,y,comp_EypBx) - clight * slice_array(x,y,comp_Bx));
+                        return slice_array(i, j, comp_EypBx) - clight * slice_array(i, j, comp_Bx);
                     } else {
-                        diag_array(i,j,k,n) += rel_z_data[k-k_min] * slice_array(x,y,m);
+                        return slice_array(i, j, m);
                     }
-                });
+                }
+            );
         } else if (fd.m_base_diag_type == DiagnosticData::diag_type::laser &&
                    multi_laser.UseLaser(i_slice)) {
-            auto laser_array = laser_func.array(mfi);
-            amrex::Array4<amrex::GpuComplex<amrex::Real>> diag_array_laser = fd.m_F_complex.array();
-            amrex::ParallelFor(diag_box, fd.m_nfields,
-                [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept
-                {
-                    const amrex::Real x = i * dx + poff_diag_x;
-                    const amrex::Real y = j * dy + poff_diag_y;
+            const Array3<const amrex::Real> laser_array = multi_laser.getSlices().const_array(mfi);
+            InterpolateDiagnostics(
+                fd, diag_box, multi_laser.getSlices()[mfi].box(),
+                multi_laser.GetLaserGeom(), rel_z_data, fd.m_F_complex.array(),
+                [=] AMREX_GPU_DEVICE (int i, int j, int n) {
                     const int m = n[diag_comps];
                     if (m == -1) { // real=|a^2|, imag=0
-                        diag_array_laser(i,j,k,n) += amrex::GpuComplex<amrex::Real>{
-                            rel_z_data[k-k_min] * abssq(
-                                laser_array(x,y,WhichLaserSlice::n00j00_r),
-                                laser_array(x,y,WhichLaserSlice::n00j00_i)),
+                        return amrex::GpuComplex<amrex::Real>{
+                            abssq(
+                                laser_array(i, j, WhichLaserSlice::n00j00_r),
+                                laser_array(i, j, WhichLaserSlice::n00j00_i)),
                             amrex::Real(0)};
                     } else {
-                        diag_array_laser(i,j,k,n) += amrex::GpuComplex<amrex::Real>{
-                            rel_z_data[k-k_min] * laser_array(x,y,m),
-                            rel_z_data[k-k_min] * laser_array(x,y,m+1)
+                        return amrex::GpuComplex<amrex::Real>{
+                            laser_array(i, j, m),
+                            laser_array(i, j, m+1)
                         };
                     }
-                });
+                }
+            );
         } else if (fd.m_base_diag_type == DiagnosticData::diag_type::helmholtz &&
                    helmholtz.UseHelmholtz(i_slice)) {
-            auto helmholtz_array = helmholtz_func.array(mfi);
-            amrex::Array4<amrex::Real> diag_array = fd.m_F_real.array();
-
-            amrex::ParallelFor(diag_box, fd.m_nfields,
-                               [=] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept
-                {
-                    const amrex::Real x = i * dx + poff_diag_x;
-                    const amrex::Real y = j * dy + poff_diag_y;
+            const Array3<const amrex::Real> helmholtz_array =
+                helmholtz.getSlices().const_array(mfi);
+            InterpolateDiagnostics(
+                fd, diag_box, helmholtz.getSlices()[mfi].box(),
+                helmholtz.GetHelmholtzGeom(), rel_z_data, fd.m_F_real.array(),
+                [=] AMREX_GPU_DEVICE (int i, int j, int n) {
                     const int m = n[diag_comps];
-                    diag_array(i,j,k,n) += rel_z_data[k-k_min] * helmholtz_array(x, y, m);
-                });
+                    return helmholtz_array(i, j, m);
+                }
+            );
         }
     }
 

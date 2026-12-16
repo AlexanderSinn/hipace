@@ -463,8 +463,17 @@ Diagnostic::Initialize (int nlev, bool use_laser, bool use_helmholtz,
                 fd.m_remove_axis = {0, 0, 1};
                 fd.m_axis_labels = {"x", "y"};
                 fd.m_integrate_along_z = true;
+            } else if (str_type == "xz_integrated") {
+                fd.m_remove_axis = {0, 1, 0};
+                fd.m_axis_labels = {"x", "z"};
+                fd.m_integrate_along_y = true;
+            } else if (str_type == "yz_integrated") {
+                fd.m_remove_axis = {1, 0, 0};
+                fd.m_axis_labels = {"y", "z"};
+                fd.m_integrate_along_x = true;
             } else {
-                amrex::Abort("Unknown diagnostics type: must be xyz, xz, yz or xy_integrated.");
+                amrex::Abort("Unknown diagnostics type: must be xyz, xz, yz, xy_integrated, "
+                    "xz_integrated or yz_integrated.");
             }
 
             for (int i=0; i<3; ++i) {
@@ -644,6 +653,15 @@ Diagnostic::InitDiagnosticsStep (amrex::Vector<amrex::Geometry>& field_geom,
                 + (domain.smallEnd(dir) - geom.Domain().smallEnd(dir)) * geom.CellSize(dir));
             diag_domain.setHi(dir, geom.ProbHi(dir)
                 + (domain.bigEnd(dir) - geom.Domain().bigEnd(dir)) * geom.CellSize(dir));
+        }
+
+        // Get integration volume before diag box is cut to one slice
+        if (fd.m_integrate_along_x) {
+            fd.m_integrate_lo = domain.smallEnd(0);
+            fd.m_integrate_hi = domain.bigEnd(0);
+        } else if (fd.m_integrate_along_x) {
+            fd.m_integrate_lo = domain.smallEnd(1);
+            fd.m_integrate_hi = domain.bigEnd(1);
         }
 
         // trim the 3D box to slice box for slice IO

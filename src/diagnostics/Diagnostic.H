@@ -44,7 +44,11 @@ struct DiagnosticData
     int m_level = 0; /**< MR level */
     amrex::IntVect m_remove_axis {0, 0, 0}; /**< which axis should be removed */
     amrex::Vector<std::string> m_axis_labels {}; /**< axis labels in C order */
+    bool m_integrate_along_x = false; /**< resolve or integrate along x */
+    bool m_integrate_along_y = false; /**< resolve or integrate along y */
     bool m_integrate_along_z = false; /**< resolve or integrate along zeta */
+    int m_integrate_lo = 0;
+    int m_integrate_hi = -1;
     amrex::Geometry m_geom_io; /**< Diagnostics geometry of the openPMD output */
     amrex::Geometry m_realspace_geom; /**< Diagnostics geometry in simulation realspace */
     bool m_include_ghost_cells = false; /**< if ghost cells are included in output */
