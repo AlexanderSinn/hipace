@@ -470,6 +470,7 @@ InterpolateDiagnostics (DiagnosticData& fd, const amrex::Box& diag_box,
     const amrex::Box& data_box,
     const amrex::Geometry& data_geom,
     const amrex::Real* rel_z_data,
+    const int k_min,
     const amrex::Array4<T>& diag_array,
     F diag_func)
 {
@@ -491,8 +492,6 @@ InterpolateDiagnostics (DiagnosticData& fd, const amrex::Box& diag_box,
     const int ihi = data_box.bigEnd(0);
     const int jlo = data_box.smallEnd(1);
     const int jhi = data_box.bigEnd(1);
-
-    const int k_min = diag_box.smallEnd(2);
 
     if (fd.m_integrate_along_x) {
         const int integ_ilo = fd.m_integrate_lo;
@@ -536,7 +535,7 @@ InterpolateDiagnostics (DiagnosticData& fd, const amrex::Box& diag_box,
                     }
                 }
 
-                diag_array(i, j, k, n) += field_value * rel_z_data[k-k_min] * data_dx;
+                diag_array(i, j, k, n) += field_value * rel_z_data[k-k_min] * data_dy;
             });
     } else {
         amrex::ParallelFor(diag_box, fd.m_nfields,
@@ -645,7 +644,7 @@ Fields::Copy (const int current_N_level, const int i_slice, DiagnosticData& fd,
             const amrex::Real clight = get_phys_const().c;
             InterpolateDiagnostics(
                 fd, diag_box, m_slices[field_lev][mfi].box(),
-                field_geom[field_lev], rel_z_data, fd.m_F_real.array(),
+                field_geom[field_lev], rel_z_data, k_min, fd.m_F_real.array(),
                 [=] AMREX_GPU_DEVICE (int i, int j, int n) {
                     const int m = n[diag_comps];
                     if (m == -1) { // Ex
@@ -662,7 +661,7 @@ Fields::Copy (const int current_N_level, const int i_slice, DiagnosticData& fd,
             const Array3<const amrex::Real> laser_array = multi_laser.getSlices().const_array(mfi);
             InterpolateDiagnostics(
                 fd, diag_box, multi_laser.getSlices()[mfi].box(),
-                multi_laser.GetLaserGeom(), rel_z_data, fd.m_F_complex.array(),
+                multi_laser.GetLaserGeom(), rel_z_data, k_min, fd.m_F_complex.array(),
                 [=] AMREX_GPU_DEVICE (int i, int j, int n) {
                     const int m = n[diag_comps];
                     if (m == -1) { // real=|a^2|, imag=0
@@ -685,7 +684,7 @@ Fields::Copy (const int current_N_level, const int i_slice, DiagnosticData& fd,
                 helmholtz.getSlices().const_array(mfi);
             InterpolateDiagnostics(
                 fd, diag_box, helmholtz.getSlices()[mfi].box(),
-                helmholtz.GetHelmholtzGeom(), rel_z_data, fd.m_F_real.array(),
+                helmholtz.GetHelmholtzGeom(), rel_z_data, k_min, fd.m_F_real.array(),
                 [=] AMREX_GPU_DEVICE (int i, int j, int n) {
                     const int m = n[diag_comps];
                     return helmholtz_array(i, j, m);
