@@ -659,7 +659,7 @@ Diagnostic::InitDiagnosticsStep (amrex::Vector<amrex::Geometry>& field_geom,
         if (fd.m_integrate_along_x) {
             fd.m_integrate_lo = domain.smallEnd(0);
             fd.m_integrate_hi = domain.bigEnd(0);
-        } else if (fd.m_integrate_along_x) {
+        } else if (fd.m_integrate_along_y) {
             fd.m_integrate_lo = domain.smallEnd(1);
             fd.m_integrate_hi = domain.bigEnd(1);
         }
